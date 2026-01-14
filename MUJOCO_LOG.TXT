@@ -1,0 +1,3 @@
+Wed Jan 14 17:07:14 2026
+WARNING: Nan, Inf or huge value in QPOS at DOF 2. The simulation is unstable. Time = 45152.3640.
+
