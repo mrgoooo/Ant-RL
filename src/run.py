@@ -5,7 +5,7 @@ import time
 import math
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = ROOT / "models" / "test.xml"
+MODEL_PATH = ROOT / "models" / "test.xml"  # zmieniłem nazwę na MODEL_PATH
 
 model = mujoco.MjModel.from_xml_path(str(MODEL_PATH))
 data = mujoco.MjData(model)
@@ -21,3 +21,4 @@ with mujoco.viewer.launch_passive(model, data) as viewer:
 
         mujoco.mj_step(model, data)
         viewer.sync()
+
