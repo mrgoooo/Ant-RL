@@ -3,7 +3,7 @@ import mujoco
 import mujoco.viewer
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = ROOT / "models" / "test.xml"
+MODEL = ROOT / "models" / "go1.xml"
 
 model = mujoco.MjModel.from_xml_path(str(MODEL))
 data = mujoco.MjData(model)
