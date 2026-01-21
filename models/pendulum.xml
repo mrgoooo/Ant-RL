@@ -5,7 +5,7 @@
     <default>
         <joint damping="0.1" armature="0.01"/>
         <geom friction="0.8 0.1 0.1" density="1000"/>
-        <motor ctrllimited="true" ctrlrange="-2 2"/>
+        <motor ctrllimited="true" ctrlrange="-2 2" gear="35"/>
     </default>
 
     <asset>
