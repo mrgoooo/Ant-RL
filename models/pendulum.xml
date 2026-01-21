@@ -8,9 +8,25 @@
         <motor ctrllimited="true" ctrlrange="-2 2"/>
     </default>
 
+    <asset>
+        <texture name="grid" type="2d" builtin="checker" rgb1=".1 .2 .3" rgb2=".2 .3 .4" width="300" height="300"/>
+        <material name="grid_mat" texture="grid" texrepeat="5 5"/>
+    </asset>
+
     <worldbody>
+        
+        <light
+        name="sun"
+        pos="0 0 5"
+        dir="0 0 -1"
+        directional="true"
+        diffuse="1 1 1"
+        ambient="0.3 0.3 0.3"/>
+
+        <geom name="floor" type="plane" size="10 10 0.1" material="grid_mat" />
+        
         <!-- Pivot -->
-        <body name="pivot" pos="0 0 0">
+        <body name="pivot" pos="0 0 2">
             <joint name="hinge" type="hinge" axis="0 1 0"/>
             
             <!-- Rod -->
