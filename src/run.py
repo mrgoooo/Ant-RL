@@ -2,23 +2,29 @@ from pathlib import Path
 import mujoco
 import mujoco.viewer
 import time
-import math
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = ROOT / "models" / "test.xml"  # zmieniłem nazwę na MODEL_PATH
+MODEL_PATH = ROOT / "models" / "test.xml"
 
 model = mujoco.MjModel.from_xml_path(str(MODEL_PATH))
 data = mujoco.MjData(model)
 
+# uruchomienie viewer w trybie pasywnym
 with mujoco.viewer.launch_passive(model, data) as viewer:
-    start = time.time()
+    dt = 0.01  # czas między krokami wizualizacji
 
     while viewer.is_running():
-        t = time.time() - start
+        # NIE nadpisuj data.ctrl[:] = 0.0
+        # Jeśli chcesz sterować Pythonem, ustaw konkretny actuator np.:
+        # data.ctrl[0] = 0.5  # dla pierwszego jointa
 
-        # Proste sterowanie: sinus na silnik
-        data.ctrl[0] = 1.5 * math.sin(2 * t)
-
+        # krok symulacji
         mujoco.mj_step(model, data)
+
+        # synchronizacja z viewerem
         viewer.sync()
+
+        # pauza, żeby widzieć ruch
+        time.sleep(dt)
+
 
