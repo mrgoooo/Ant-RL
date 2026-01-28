@@ -24,7 +24,7 @@
         ambient="0.3 0.3 0.3"/>
 
         <geom name="floor" type="plane" size="10 10 0.1" material="grid_mat" />
-        
+
         <!-- Pivot -->
         <body name="pivot" pos="0 0 2">
             <joint name="hinge" type="hinge" axis="0 1 0"/>
@@ -37,6 +37,11 @@
             <!-- Mass at the end -->
             <body name="bob" pos="0 0 -1">
                 <geom type="sphere" size="0.08"/>
+                 <camera
+        name="kamera_gopro"
+        mode="fixed"
+        pos="0 0 0.15"
+        xyaxes="1 0 0 0 0 -1"/>
             </body>
         </body>
     </worldbody>
