@@ -1,24 +1,48 @@
-import gymnasium
+# pendulum_sb3.py
+import gymnasium as gym
 from gymnasium import spaces
 import numpy as np
 import mujoco
+import mujoco.viewer
+from pathlib import Path
 
-class PendulumGymEnv(gymnasium.Env):
-    def __init__(self, model_path, max_steps=800):
+from stable_baselines3 import SAC
+from stable_baselines3.common.callbacks import ProgressBarCallback
+from stable_baselines3.common.env_checker import check_env
+from stable_baselines3.common.vec_env import DummyVecEnv
+
+# -----------------------------
+# MuJoCo Pendulum Environment
+# -----------------------------
+class PendulumEnv(gym.Env):
+    metadata = {"render_modes": ["human"], "render_fps": 60}
+
+    def __init__(self, xml_path):
         super().__init__()
-        self.model = mujoco.MjModel.from_xml_path(model_path)
+        self.model = mujoco.MjModel.from_xml_path(str(xml_path))
         self.data = mujoco.MjData(self.model)
-        self.max_torque = 10.0
-        self.current_theta_normalized = 0.0
+        self.max_torque = 50.0
 
-        low = np.array([-1.0, -1.0, -8.0], dtype=np.float32)
-        high = np.array([1.0, 1.0, 8.0], dtype=np.float32)
+        # Gym spaces
+        self.observation_space = spaces.Box(
+            low=np.array([-np.pi, -10.0], dtype=np.float32),
+            high=np.array([np.pi, 10.0], dtype=np.float32)
+        )
+        self.action_space = spaces.Box(
+            low=-self.max_torque,
+            high=self.max_torque,
+            shape=(1,),
+            dtype=np.float32
+        )
 
-        self.observation_space = spaces.Box(low=low, high=high, shape=(3,), dtype=np.float32)
-        self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(1,), dtype=np.float32)
-
-        self.max_steps = max_steps
-        self.current_step = 0
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        self.data.qpos[:] = [0.0]  # start hanging
+        self.data.qvel[:] = [0.0]
+        mujoco.mj_forward(self.model, self.data)
+        obs = self._get_obs()
+        info = {}
+        return obs, info
 
     def _get_obs(self):
         theta = self.data.qpos[0]
@@ -38,31 +62,50 @@ class PendulumGymEnv(gymnasium.Env):
         return obs, {}
 
     def step(self, action):
-        self.data.ctrl[0] = float(np.clip(action[0] * self.max_torque, -self.max_torque, self.max_torque))
+        # Extract scalar from array
+        self.data.ctrl[0] = np.clip(action[0], -self.max_torque, self.max_torque)
         mujoco.mj_step(self.model, self.data)
-        
-        # bottom position is equal 0 in rad
-        theta_raw = self.data.qpos[0]
-        theta_dot = self.data.qvel[0]
-        
-        theta_normalized = ((theta_raw + 2*np.pi) % (2 * np.pi)) - np.pi
-        self.current_theta_normalized = theta_normalized
 
-        reward = -(theta_normalized**2 + 0.35 * theta_dot**2 + 0.001 * (action[0]**2))
+        obs = self._get_obs()
+        theta, theta_dot = obs
+        theta_error = (theta - np.pi + np.pi) % (2*np.pi) - np.pi
+        reward = float(np.cos(theta_error) - 0.1 * theta_dot**2 - 0.001 * (action[0]**2))
 
-        if abs(theta_normalized) < 0.1:
-            reward += 4.0 
+        #reward = -float(theta_error**2 - 0.1 * theta_dot**2 - 0.001 * (action[0]**2))
 
-        obs = np.array([
-            np.cos(theta_normalized), 
-            np.sin(theta_normalized), 
-            theta_dot
-        ], dtype=np.float32)
-
-        
-        self.current_step += 1
         terminated = False
-        truncated = self.current_step >= 500 
+        truncated = False
+        info = {}
+        return obs, reward, terminated, truncated, info
 
-        return obs, reward, terminated, truncated, {}
 
+# -----------------------------
+# Train RL agent
+# -----------------------------
+def train_agent():
+    ROOT = Path(__file__).resolve().parent.parent
+    MODEL_PATH = ROOT / "models" / "pendulum.xml"  # your MuJoCo XML
+
+    env = PendulumEnv(MODEL_PATH)
+    check_env(env)  # optional, checks Gym compatibility
+
+    vec_env = DummyVecEnv([lambda: env])
+
+    # Use SAC (Soft Actor-Critic)
+    model = SAC("MlpPolicy", vec_env, verbose=1, learning_rate=1e-3, buffer_size=50000)
+    model.learn(total_timesteps = 100_000, progress_bar=True)
+
+    # Save the trained model
+    model.save("pendulum_sac_model")
+    print("Model trained and saved.")
+
+    # Test the trained model with real-time viewer
+    obs, _ = env.reset()
+    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+        while True:
+            action, _states = model.predict(obs, deterministic=True)
+            obs, reward, terminated, truncated, _ = env.step(action)
+            viewer.sync()
+
+if __name__ == "__main__":
+    train_agent()
