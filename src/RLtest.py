@@ -132,7 +132,7 @@ class Go1MujocoEnv(MujocoEnv):
 
         # Weights for the reward and cost functions
         self.reward_weights = {
-            "linear_vel_tracking": 2.0,  # Was 1.0
+            "linear_vel_tracking": 5.0,  # Was 1.0
             "angular_vel_tracking": 1.0,
             "healthy": 0.0,  # was 0.05
             "feet_airtime": 1.0,
@@ -156,7 +156,7 @@ class Go1MujocoEnv(MujocoEnv):
 
         # vx (m/s), vy (m/s), wz (rad/s)
         self._desired_velocity_min = np.array([0.5, -0.0, -0.0])
-        self._desired_velocity_max = np.array([0.5, 0.0, 0.0])
+        self._desired_velocity_max = np.array([1, 0.0, 0.0])
         self._desired_velocity = self._sample_desired_vel()  # [0.5, 0.0, 0.0]
         self._obs_scale = {
             "linear_velocity": 2.0,
@@ -388,9 +388,6 @@ class Go1MujocoEnv(MujocoEnv):
         return self._curriculum_base**0.997
 
     def _calc_reward(self, action):
-        # TODO: Add debug mode with custom Tensorboard calls for individual reward
-        #   functions to get a better sense of the contribution of each reward function
-        # TODO: Cost for thigh or calf contact with the ground
 
         # Positive Rewards
         linear_vel_tracking_reward = (
@@ -692,5 +689,8 @@ def run_trained_go1_agent(model_path="sac_go1"):
 
 if __name__ == "__main__":
     print("Main")
-    train_go1_agent_sac(1_000_000)
-    run_trained_go1_agent()
+
+    model_name = "sac_go1_500k_lin_reward_5"
+
+    train_go1_agent_sac(500_000, model_name = model_name)
+    run_trained_go1_agent(model_path = model_name)
