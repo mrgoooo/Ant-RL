@@ -9,6 +9,7 @@ __pycache__/
 venv/
 .env/
 .envrc/
+.venv/
 
 .mujoco/
 *.log
