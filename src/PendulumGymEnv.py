@@ -29,8 +29,9 @@ class PendulumGymEnv(gymnasium.Env):
         super().reset(seed=seed)
         high_theta = np.pi
         random_theta = self.np_random.uniform(low=-high_theta, high=high_theta)
+        random_vel = self.np_random.uniform(low=-1.0, high=1.0)
         self.data.qpos[:] = random_theta
-        self.data.qvel[:] = 0.0
+        self.data.qvel[:] = random_vel
         mujoco.mj_forward(self.model, self.data)
         self.current_step = 0
 
