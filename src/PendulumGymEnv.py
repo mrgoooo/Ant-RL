@@ -27,7 +27,9 @@ class PendulumGymEnv(gymnasium.Env):
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
-        self.data.qpos[:] = 0.0
+        high_theta = np.pi
+        random_theta = self.np_random.uniform(low=-high_theta, high=high_theta)
+        self.data.qpos[:] = random_theta
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
         self.current_step = 0
@@ -48,10 +50,10 @@ class PendulumGymEnv(gymnasium.Env):
         theta_normalized = ((theta_raw + 2*np.pi) % (2 * np.pi)) - np.pi
         self.current_theta_normalized = theta_normalized
 
-        reward = -(theta_normalized**2 + 0.35 * theta_dot**2 + 0.001 * (action[0]**2))
-
-        if abs(theta_normalized) < 0.1:
-            reward += 4.0 
+        reward = -(theta_normalized**2 + theta_dot**2 + 0.001 * (action[0]**2))
+  
+        # abs(theta_normalized) < 0.1:
+            #reward += 4.0 
 
         obs = np.array([
             np.cos(theta_normalized), 
