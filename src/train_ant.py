@@ -1,7 +1,7 @@
 import gymnasium as gym
 from stable_baselines3 import SAC, PPO
 from stable_baselines3.common.callbacks import EvalCallback
-from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize
+from stable_baselines3.common.vec_env import SubprocVecEnv, VecNormalize, DummyVecEnv
 import os
 from pathlib import Path
 from AntGymEnvOpen import AntEnv
@@ -31,7 +31,12 @@ def train():
 
     venv = SubprocVecEnv([make_env for _ in range(n_envs)])
 
+   # venv = DummyVecEnv([lambda: venv])
+
+    #env = VecNormalize.load("vec_normalize.pkl", venv)
+
 # 2. Nakładasz normalizację
+    
     env = VecNormalize(
         venv, 
         norm_obs=True,       # Normalizuje obserwacje (pozycje, prędkości mrówki)
@@ -43,6 +48,7 @@ def train():
     # 2. Definicja modelu (SAC jest świetny dla Anta)
     # Wybieramy architekturę sieci MlpPolicy (standard dla wektorów stanów)
     #model = SAC.load("sac_ant_model", env = env)
+    
 
     
     model = PPO(
@@ -65,15 +71,17 @@ def train():
     verbose=1,
     device="cpu"              
 )   
+    #model = PPO.load("ppo_ant_model",env=env)
     
     # 3. Trening
     # Ant wymaga sporo czasu - 1 milion kroków to absolutne minimum dla sensownego chodu
-    total_timesteps = 3_000_000
+    total_timesteps = 1_000_000
     
     print(f"Rozpoczynam trening na {total_timesteps} krokach...")
     model.learn(total_timesteps=total_timesteps, progress_bar=True)
 
     # 4. Zapisanie modelu
+    env.save("vec_normalize.pkl")
     model.save("ppo_ant_model")
     print("Model zapisany!")
     env.close()
@@ -83,26 +91,35 @@ def run_trained_model():
     #env = gym.make(env_id, render_mode="human")
     from AntGymEnvOpen import AntEnv
     env = AntEnv(xml_file=str(MODEL_PATH), render_mode="human")
+
+    venv = DummyVecEnv([lambda: env])
+
+    env = VecNormalize.load("vec_normalize.pkl", venv)
+
+    env.training = False  
+    env.norm_reward = False
+
     # Ładujemy wytrenowany model
     model = PPO.load("ppo_ant_model",env=env)
     check_pos = 60
-    obs, _ = env.reset()
+    obs = env.reset()
     while True:
-        obs, _ = env.reset()
-        for _ in range(100):
+        obs = env.reset()
+        for _ in range(1000):
             
             # Predict zwraca akcję na podstawie obserwacji
             action, _states = model.predict(obs, deterministic=True)
-            obs, reward, terminated, truncated, info = env.step(action)
+            print(len(env.step(action)))
+            obs, reward, done, info = env.step(action)
             if check_pos > 0:
                 #print(f'pozycja {info["x_position"] } nagroda {info["reward_target"]}  distance {info["distance"]} ')
-                print(f"progress {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]} z {info["z"]}")
+                #print(f"progress {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]} z {info["z"]}")
                 pass
             
             env.render()    
-            if terminated or truncated:
+            if done:
                 print("reset")
-                obs, _ = env.reset()
+                obs = env.reset()
             #print(_)
 
     
@@ -110,7 +127,7 @@ def run_trained_model():
 
 if __name__ == "__main__":
     # Najpierw trenujemy (możesz zakomentować po pierwszym razie)
-    #train()
+    train()
     
     # Potem uruchamiamy podgląd
-    run_trained_model() 
+    #run_trained_model() 
