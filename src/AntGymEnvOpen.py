@@ -530,9 +530,20 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         target_radius = 1
         self._target_x = target_radius * np.cos(angle)
         self._target_y = target_radius * np.sin(angle)
-        
+
+        print(self.data.site_xpos)
+
+        site_id = self.model.site('goal').id
+        data = mujoco.MjData(self.model)
+
+        self.model.site_pos[site_id][0] = self._target_x
+        self.model.site_pos[site_id][1] = self._target_y
+
+        mujoco.mj_forward(self.model, data)
+                
 
         return observation
+
 
     def _get_reset_info(self):
         return {

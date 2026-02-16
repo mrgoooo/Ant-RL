@@ -103,13 +103,19 @@ def run_trained_model():
     model = PPO.load("ppo_ant_model",env=env)
     check_pos = 60
     obs = env.reset()
+    print(type(env.envs[0]))
+    print(env.envs[0]._get_reset_info())
+    reset_info = env.envs[0]._get_reset_info()
+
+    x_pos, y_pos = reset_info["x_position"], reset_info["y_position"]
+
     while True:
         obs = env.reset()
-        for _ in range(1000):
+        #print(env._target_x, env._target_y)
+        for _ in range(100):
             
             # Predict zwraca akcję na podstawie obserwacji
             action, _states = model.predict(obs, deterministic=True)
-            print(len(env.step(action)))
             obs, reward, done, info = env.step(action)
             if check_pos > 0:
                 #print(f'pozycja {info["x_position"] } nagroda {info["reward_target"]}  distance {info["distance"]} ')
@@ -127,7 +133,7 @@ def run_trained_model():
 
 if __name__ == "__main__":
     # Najpierw trenujemy (możesz zakomentować po pierwszym razie)
-    train()
+    #train()
     
     # Potem uruchamiamy podgląd
-    #run_trained_model() 
+    run_trained_model() 
