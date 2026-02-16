@@ -73,21 +73,19 @@ def train():
 )   
     #model = PPO.load("ppo_ant_model",env=env)
     
-    # 3. Trening
-    # Ant wymaga sporo czasu - 1 milion kroków to absolutne minimum dla sensownego chodu
     total_timesteps = 1_000_000
     
     print(f"Rozpoczynam trening na {total_timesteps} krokach...")
     model.learn(total_timesteps=total_timesteps, progress_bar=True)
 
-    # 4. Zapisanie modelu
+   
     env.save("vec_normalize.pkl")
     model.save("ppo_ant_model")
     print("Model zapisany!")
     env.close()
 
 def run_trained_model():
-    # Tworzymy środowisko z renderowaniem
+    
     #env = gym.make(env_id, render_mode="human")
     from AntGymEnvOpen import AntEnv
     env = AntEnv(xml_file=str(MODEL_PATH), render_mode="human")
@@ -103,37 +101,40 @@ def run_trained_model():
     model = PPO.load("ppo_ant_model",env=env)
     check_pos = 60
     obs = env.reset()
+
     print(type(env.envs[0]))
     print(env.envs[0]._get_reset_info())
     reset_info = env.envs[0]._get_reset_info()
 
-    x_pos, y_pos = reset_info["x_position"], reset_info["y_position"]
+    try:
+        while True:
+            obs = env.reset()
+            #print(env._target_x, env._target_y)
+            for _ in range(50):
+                
+                action, _states = model.predict(obs, deterministic=True)
+                obs, reward, done, info = env.step(action)
+                info = info[0]
 
-    while True:
-        obs = env.reset()
-        #print(env._target_x, env._target_y)
-        for _ in range(100):
+                if check_pos > 0:
+                    print(f'progress {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]}')
+                
+                env.render()    
+                if done:
+                    print("reset")
+                    obs = env.reset()
+    except KeyboardInterrupt:
+        print("Stopped (Ctrl+C).")
+    finally:
+        env.close()
             
-            # Predict zwraca akcję na podstawie obserwacji
-            action, _states = model.predict(obs, deterministic=True)
-            obs, reward, done, info = env.step(action)
-            if check_pos > 0:
-                #print(f'pozycja {info["x_position"] } nagroda {info["reward_target"]}  distance {info["distance"]} ')
-                #print(f"progress {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]} z {info["z"]}")
-                pass
-            
-            env.render()    
-            if done:
-                print("reset")
-                obs = env.reset()
-            #print(_)
 
     
     env.close()
 
 if __name__ == "__main__":
-    # Najpierw trenujemy (możesz zakomentować po pierwszym razie)
-    #train()
     
-    # Potem uruchamiamy podgląd
+    train()
+    
+    
     run_trained_model() 

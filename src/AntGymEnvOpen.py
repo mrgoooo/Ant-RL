@@ -457,7 +457,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             "reward_progress": progress_reward,
             "reward_survive": healthy_reward,
             "reward_target": target_bonus,
-            "reward_ctrl": -ctrl_cost,
+            "costs": costs,
             "reward_contact": -contact_cost,
             "distance_to_goal": dist_to_goal,
             "reward": reward,
