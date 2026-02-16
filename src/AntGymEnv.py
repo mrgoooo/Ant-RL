@@ -3,166 +3,197 @@ from gymnasium import spaces
 import numpy as np
 import mujoco
 
+
 class AntGymEnv(gymnasium.Env):
-    def __init__(self, model_path, max_steps=1000):
+    """MuJoCo Ant environment modified to train an agent to move to a goal (x,y).
+
+    Observation: [dx, dy, torso_x,y,z, torso_quat(4), torso_cvel(6), qpos(8), qvel(8)] -> 31
+    Action: 8 continuous controls in [-1,1]
+
+    Reward components:
+    - goal_reward: progress toward goal in XY (positive when distance decreases)
+    - ctrl_cost: penalty for large actions
+    - contact_cost: penalty for large contact forces
+    - survive_reward: optional small living reward
+    - fall_penalty: penalty applied on fall/termination
+    """
+
+    def __init__(self, model_path: str, max_steps: int = 1000):
         super().__init__()
         self.model = mujoco.MjModel.from_xml_path(model_path)
         self.data = mujoco.MjData(self.model)
-        
-        # Joint names for ant: 4 hip joints + 4 ankle joints
-        self.joint_names = ["hip_1", "ankle_1", "hip_2", "ankle_2", "hip_3", "ankle_3", "hip_4", "ankle_4"]
-        
-        # Observation: torso pos(3) + torso quat(4) + torso vel(6) + qpos(8) + qvel(8) = 29
-        obs_low = np.full((31,), -np.inf, dtype=np.float32)
-        obs_high = np.full((31,), np.inf, dtype=np.float32)
-        
-        self.observation_space = spaces.Box(low=obs_low, high=obs_high, shape=(31,), dtype=np.float32)
+
+        # Joint names for ant (ordered) - must match model
+        self.joint_names = [
+            "hip_1",
+            "ankle_1",
+            "hip_2",
+            "ankle_2",
+            "hip_3",
+            "ankle_3",
+            "hip_4",
+            "ankle_4",
+        ]
+
+        # Observation: dx, dy + torso pos(3) + torso quat(4) + torso vel(6) + qpos(8) + qvel(8)
+        obs_low = np.full((105,), -np.inf, dtype=np.float32)
+        obs_high = np.full((105,), np.inf, dtype=np.float32)
+
+        self.observation_space = spaces.Box(low=obs_low, high=obs_high, shape=(105,), dtype=np.float32)
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(8,), dtype=np.float32)
 
+        # Episode control
         self.max_steps = max_steps
         self.current_step = 0
-        self.current_action = np.zeros(8)
-        self.previous_distance = 0.0
-        self.goal_position = [0,0]
 
-    
+        # Reward & termination config (tune as needed)
+        self.goal_reward_coeff = 10.0
+        self.ctrl_cost_coeff = 0.0001
+        self.contact_cost_coeff = 0.0001
+        self.survive_reward = 0.05
+        self.fall_penalty = -10.0
+        self.goal_radius = 0.5
+        self.frame_skip = 5
+
+        # Behavior flags
+        self.normalize_rewards = False
+        self.reward_scale = 1.0
+
+        # Internal state
+        self.current_action = np.zeros(8, dtype=np.float32)
+        self.previous_distance = None
+        self.goal_position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+        
+
     def _get_obs(self):
-        # Get joint positions and velocities for all 8 joints
+        # Torso
+        torso_xpos = self.data.body("torso").xpos  # (3,)
+        torso_quat = self.data.body("torso").xquat  # (4,)
+        torso_cvel = self.data.body("torso").cvel  # (6,)
+
+        # Joints
         qpos = np.concatenate([self.data.joint(name).qpos for name in self.joint_names])
         qvel = np.concatenate([self.data.joint(name).qvel for name in self.joint_names])
 
-        # Torso state
-        torso_xpos = self.data.body("torso").xpos  # 3D position
-        torso_quat = self.data.body("torso").xquat  # 4D quaternion (orientation)
-        torso_vel = self.data.body("torso").cvel   # 6D velocity (3 linear, 3 angular)
-        
-        dx = self.goal_position[0] - torso_xpos[0]
-        dy = self.goal_position[1] - torso_xpos[1]
+        # Relative goal (dx, dy)
+        dx = float(self.goal_position[0] - torso_xpos[0])
+        dy = float(self.goal_position[1] - torso_xpos[1])
 
-        # Combine all into single observation vector
-        observation = np.concatenate([
-            [dx],
-            [dy],
-            torso_xpos,    # 3
-            torso_quat,    # 4
-            torso_vel,     # 6
-            qpos,          # 8
-            qvel,          # 8
-        ])
+        obs = np.concatenate(
+            ([dx, dy], torso_xpos, torso_quat, torso_cvel, qpos, qvel)
+        ).astype(np.float32)
 
-        return observation.astype(np.float32)
-        
-    
+        return obs
+
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
-        
-        # Initialize with small random values
-        self.data.qpos[:] = 0
-        self.data.qpos[2] = 2
-        self.data.qvel[:] = 0
-        
-        mujoco.mj_forward(self.model, self.data)
-        self.current_step = 0
-        self.current_action = np.zeros(8)
 
-        new_pos = np.array([np.random.uniform(-10,10),
-                        np.random.uniform(-10,10),
-                        0.05])  # wysokość celu
-        
+        # Reset simulation state
+        mujoco.mj_resetData(self.model, self.data)
 
-        # Zmiana współrzędnych znacznika
-        goal_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "goal")
-        self.data.site_xpos[goal_id]  # zwraca [x, y, z]
+        self.data.qpos[2] = 0.5
+        # Randomize goal in XY plane (tunable range)
+        gx = float(self.np_random.uniform(-5.0, 5.0))
+        gy = float(self.np_random.uniform(-5.0, 5.0))
+        gz = 0.0
+        self.goal_position = np.array([gx, gy, gz], dtype=np.float32)
 
-        #new_pos = np.array([1,1,0])  # wysokość celu
-        self.model.site_pos[goal_id] = new_pos
+        # If model has a site named "goal", place it for visualization
+        try:
+            goal_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "goal")
+            self.model.site_pos[goal_id] = self.goal_position
+        except Exception:
+            # ignore if site not present
+            pass
 
-        # Aktualizacja celu w klasie (jeśli potrzebujesz do logiki)
-        self.goal_position = new_pos
-
-        # Przeliczenie pozycji w świecie
         mujoco.mj_forward(self.model, self.data)
 
-    
-        self.goal_position = new_pos
-
-        # Initialize previous_distance so the first step's goal reward is correct
+        # initialize previous distance
         torso_xpos = self.data.body("torso").xpos
-        goal_xy = np.array(new_pos)[:2]
-        self.previous_distance = np.linalg.norm(goal_xy - torso_xpos[:2])
+        self.previous_distance = float(np.linalg.norm(self.goal_position[:2] - torso_xpos[:2]))
+
+        self.current_step = 0
+        self.current_action = np.zeros(8, dtype=np.float32)
 
         return self._get_obs(), {}
 
     def step(self, action):
-        # Ensure action is within bounds
-        action = np.clip(action, -1.0, 1.0)
+        action = np.asarray(action, dtype=np.float32)
+        action = np.clip(action, self.action_space.low, self.action_space.high)
         self.data.ctrl[:] = action
-        
-        # Step simulation
-        mujoco.mj_step(self.model, self.data)
-        
-        # Get observation
-        obs = self._get_obs()
-        
-        # Robot position and velocity
-        torso_xpos = self.data.body("torso").xpos       # (x, y, z)
-        torso_vel = self.data.body("torso").cvel[:3]    # Linear velocity (vx, vy, vz)
-        
-        # ----------------------------
-        # Check if robot has fallen
-        min_height = 0.2  # jeśli torso spadnie poniżej 0.2, uznajemy, że przewrócony
-        fallen = torso_xpos[2] < min_height
-        
-        # ----------------------------
-        # Reward for movement in direction of goal (XY only)
-        goal_pos = np.array(self.goal_position)
-        direction_vector = goal_pos[:2] - torso_xpos[:2]          # Wektor do celu
-        distance_to_goal = np.linalg.norm(direction_vector)      # Odległość XY
-        
-        if distance_to_goal > 0:
-            direction_unit = direction_vector / distance_to_goal # Wektor jednostkowy
-        else:
-            direction_unit = np.zeros(2)
-        
-        velocity_vector = torso_vel[:2]                          # Prędkość XY
-        movement_reward = np.dot(velocity_vector, direction_unit) # Nagroda za ruch w stronę celu
-        
-        # Nagroda dodatkowa za bycie blisko celu
-        progress = self.previous_distance - distance_to_goal
-        goal_reward = 5.0 * progress
-        self.previous_distance = distance_to_goal
-        
-        # ----------------------------
-        # Penalize action magnitude and changes
-        action_penalty = 0.01 * np.sum(np.square(action))
-        action_change_penalty = 0.001 * np.sum(np.square(action - self.current_action))
-        
-        # ----------------------------
-        # Total reward
-        reward = movement_reward + goal_reward - action_penalty - action_change_penalty
-        
-        # Jeśli robot przewrócony → zakończ epizod i daj karę
-        if fallen:
-            reward = -5.0  # mocna kara za przewrócenie
-            terminated = True
-        else:
-            terminated = False
 
-        # Update step counter and current action
+        # Step the simulator
+
+        for _ in range(self.frame_skip):
+            mujoco.mj_step(self.model, self.data)
+
+        obs = self._get_obs()
+
+        # Torso pos and linear velocity
+        torso_xpos = self.data.body("torso").xpos
+        torso_cvel = self.data.body("torso").cvel
+        torso_linvel = np.array(torso_cvel[:3], dtype=np.float32)
+
+        # Compute distance to goal in XY
+        goal_xy = self.goal_position[:2]
+        pos_xy = np.array(torso_xpos[:2], dtype=np.float32)
+        distance = float(np.linalg.norm(goal_xy - pos_xy))
+
+        # Progress-based goal reward
+        progress = float(self.previous_distance - distance)
+        goal_reward = self.goal_reward_coeff * progress
+        self.previous_distance = distance
+
+        # Control cost
+        ctrl_cost = float(self.ctrl_cost_coeff * np.sum(np.square(action)))
+
+        # Contact cost (penalize large contact forces)
+        contact_forces = np.asarray(self.data.cfrc_ext).ravel()
+        contact_cost = float(self.contact_cost_coeff * np.sum(np.square(np.clip(contact_forces, -1.0, 1.0))))
+
+        # Aggregate reward
+        reward = goal_reward + self.survive_reward - ctrl_cost - contact_cost
+
+        if self.normalize_rewards and self.reward_scale != 1.0:
+            reward = float(reward * float(self.reward_scale))
+
+        # Check terminal conditions
+        fallen = bool(torso_xpos[2] < 0.2)
+        reached = bool(distance <= self.goal_radius)
+
+        terminated = False
+        truncated = False
+
+        if fallen:
+            reward = float(self.fall_penalty)
+            terminated = True
+
+        if reached:
+            # Give a small bonus for reaching the goal and terminate
+            reward = float(reward + 50.0)
+            terminated = True
+
         self.current_step += 1
         self.current_action = action.copy()
-        
-        truncated = self.current_step >= self.max_steps
-        
-        # Info dictionary for monitoring
+
+        if self.current_step >= self.max_steps:
+            truncated = True
+
         info = {
-            "movement_reward": movement_reward,
-            "goal_reward": goal_reward,
-            "action_penalty": action_penalty,
-            "action_change_penalty": action_change_penalty,
-            "distance_to_goal": distance_to_goal,
-            "fallen": fallen
+            "goal_reward": float(goal_reward),
+            "ctrl_cost": float(ctrl_cost),
+            "contact_cost": float(contact_cost),
+            "distance": float(distance),
+            "fallen": fallen,
+            "reached": reached,
         }
-        
-        return obs, reward, terminated, truncated, info
-        
+
+        return obs, float(reward), terminated, truncated, info
+
+    def seed(self, seed=None):
+        self.np_random, seed = gymnasium.utils.seeding.np_random(seed)
+        return [seed]
+
+    def render(self):
+        # Rely on external viewer / mujoco rendering if needed; not implemented here.
+        return None

@@ -1,6 +1,7 @@
 __credits__ = ["Kallinteris-Andreas"]
 
 import numpy as np
+import mujoco
 
 from gymnasium import utils
 from gymnasium.envs.mujoco import MujocoEnv
@@ -236,11 +237,19 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         healthy_reward: float = 1.0,
         main_body: int | str = 1,
         terminate_when_unhealthy: bool = True,
-        healthy_z_range: tuple[float, float] = (0.2, 1.0),
+        healthy_z_range: tuple[float, float] = (0.4, 1.0),
         contact_force_range: tuple[float, float] = (-1.0, 1.0),
         reset_noise_scale: float = 0.1,
         exclude_current_positions_from_observation: bool = True,
         include_cfrc_ext_in_observation: bool = True,
+        # target stopping incentive: if not None, agent is rewarded for stopping
+        # near this position (x, y coordinates)
+        target: tuple[float, float] = (1.0, 1.0),
+        target_tolerance: float = 0.5,
+        target_stop_vel: float = 0.05,
+        target_reward: float = 20.0,
+        gravity: tuple[float, float, float] | None = (0.0, 0.0, -9.81),
+        direction_vel_weight: float = 1.0,
         **kwargs,
     ):
         utils.EzPickle.__init__(
@@ -259,6 +268,12 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             reset_noise_scale,
             exclude_current_positions_from_observation,
             include_cfrc_ext_in_observation,
+            target,
+            target_tolerance,
+            target_stop_vel,
+            target_reward,
+            direction_vel_weight,
+            gravity,
             **kwargs,
         )
 
@@ -281,6 +296,19 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         )
         self._include_cfrc_ext_in_observation = include_cfrc_ext_in_observation
 
+        # target stopping incentive parameters
+        self._target_x = target[0]
+        self._target_y = target[1]
+        self._target_tolerance = target_tolerance
+        self._target_stop_vel = target_stop_vel
+        self._target_reward = target_reward
+        self._direction_vel_weight = direction_vel_weight
+        self._gravity = gravity
+
+        # Goal position as numpy array [x, y]
+        self.goal = np.array(target, dtype=np.float64)
+        self.prev_dist = None
+
         MujocoEnv.__init__(
             self,
             xml_file,
@@ -289,6 +317,17 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             default_camera_config=default_camera_config,
             **kwargs,
         )
+
+        # If gravity explicitly provided, override model option and propagate
+        if self._gravity is not None:
+            try:
+                self.model.opt.gravity[:] = np.array(self._gravity, dtype=float)
+                # Reset data after changing gravity to ensure physics is correct
+                mujoco.mj_resetData(self.model, self.data)
+                mujoco.mj_forward(self.model, self.data)
+            except Exception:
+                # best effort: ignore if underlying mujoco binding differs
+                pass
 
         self.metadata = {
             "render_modes": [
@@ -318,7 +357,10 @@ class AntEnv(MujocoEnv, utils.EzPickle):
 
     @property
     def healthy_reward(self):
-        return self.is_healthy * self._healthy_reward
+        if self.is_healthy == False:
+            return -100
+        else:
+            return self.is_healthy * self._healthy_reward
 
     def control_cost(self, action):
         control_cost = self._ctrl_cost_weight * np.sum(np.square(action))
@@ -354,7 +396,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         x_velocity, y_velocity = xy_velocity
 
         observation = self._get_obs()
-        reward, reward_info = self._get_rew(x_velocity, action)
+        reward, reward_info = self._get_rew(xy_velocity, action)
         terminated = (not self.is_healthy) and self._terminate_when_unhealthy
         info = {
             "x_position": self.data.qpos[0],
@@ -370,24 +412,66 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         # truncation=False as the time limit is handled by the `TimeLimit` wrapper added during `make`
         return observation, reward, terminated, False, info
 
-    def _get_rew(self, x_velocity: float, action):
-        forward_reward = x_velocity * self._forward_reward_weight
-        healthy_reward = self.healthy_reward
-        rewards = forward_reward + healthy_reward
+    def _get_rew(self, xy_velocity: np.ndarray, action):
 
+        healthy_reward = self.healthy_reward
+
+        x_vel, y_vel = xy_velocity
+        #forward_reward = (-x_vel + -y_vel) * self._direction_vel_weight
+
+        # Calculate distance to goal and progress reward
+        current_pos = self.data.qpos[:2]
+        dist_to_goal = np.linalg.norm(self.goal - current_pos)
+        
+        progress_reward = 0.0
+        if self.prev_dist is not None:
+            # Reward progress towards goal (decrease in distance)
+            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight * 20.0
+
+        self.prev_dist = dist_to_goal
+
+        # small dense shaping towards the goal (encourages moving closer)
+        dist_to_goal_penalty = 0.1 * dist_to_goal
+        
+        target_bonus = 0
+        # Bonus reward when reaching target and stopping
+        if dist_to_goal < self._target_tolerance:
+            # Obliczamy płynną nagrodę: 20 w centrum, 0 na krawędzi tolerancji
+            # (1 - dystans/tolerancja) daje nam wartość od 1.0 (centrum) do 0.0 (krawędź)
+            linear_scale = 1.0 - (dist_to_goal / self._target_tolerance)
+            target_bonus = 15.0 * linear_scale
+            
+            # Dodatkowy bonus za zatrzymanie się w celu
+            current_vel = np.linalg.norm(self.data.qvel[:2])
+            if current_vel < self._target_stop_vel:
+                target_bonus += linear_scale * 3
+
+            target_tolerance = 0.5
+
+        # Calculate costs
         ctrl_cost = self.control_cost(action)
         contact_cost = self.contact_cost
         costs = ctrl_cost + contact_cost
+        
+        # Total reward: progress + survival bonus + target bonus - costs - distance shaping
+        reward = progress_reward + healthy_reward + target_bonus - costs
+        
 
-        reward = rewards - costs
+        current_z = self.data.qpos[2]
 
         reward_info = {
-            "reward_forward": forward_reward,
+            "reward_progress": progress_reward,
             "reward_ctrl": -ctrl_cost,
             "reward_contact": -contact_cost,
             "reward_survive": healthy_reward,
+            "reward_target": target_bonus,
+            "distance_to_goal": dist_to_goal,
+            "distance_penalty": -dist_to_goal_penalty,
+            "costs": costs,
+            "reward": reward,
+            "z": current_z,
         }
-
+        
         return reward, reward_info
 
     def _get_obs(self):
@@ -417,6 +501,9 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self.set_state(qpos, qvel)
 
         observation = self._get_obs()
+        # Initialize distance to goal
+        current_pos = self.data.qpos[:2]
+        self.prev_dist = np.linalg.norm(self.goal - current_pos)
 
         return observation
 
@@ -426,3 +513,5 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             "y_position": self.data.qpos[1],
             "distance_from_origin": np.linalg.norm(self.data.qpos[0:2], ord=2),
         }
+    
+    
