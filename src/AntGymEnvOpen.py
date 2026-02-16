@@ -407,10 +407,13 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             **reward_info,
         }
 
+        truncated = False
+        done = False
+
         if self.render_mode == "human":
             self.render()
         # truncation=False as the time limit is handled by the `TimeLimit` wrapper added during `make`
-        return observation, reward, terminated, False, info
+        return observation, reward, terminated, truncated, info
 
     def _get_rew(self, xy_velocity: np.ndarray, action):
 
@@ -426,7 +429,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         progress_reward = 0.0
         if self.prev_dist is not None:
             # Reward progress towards goal (decrease in distance)
-            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight * 20.0
+            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight * 50.0
 
         self.prev_dist = dist_to_goal
 
@@ -439,12 +442,12 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             # Obliczamy płynną nagrodę: 20 w centrum, 0 na krawędzi tolerancji
             # (1 - dystans/tolerancja) daje nam wartość od 1.0 (centrum) do 0.0 (krawędź)
             linear_scale = 1.0 - (dist_to_goal / self._target_tolerance)
-            target_bonus = 15.0 * linear_scale
+            target_bonus = 20.0 * linear_scale
             
             # Dodatkowy bonus za zatrzymanie się w celu
             current_vel = np.linalg.norm(self.data.qvel[:2])
             if current_vel < self._target_stop_vel:
-                target_bonus += linear_scale * 3
+                target_bonus += linear_scale * 5
 
             target_tolerance = 0.5
 
@@ -481,11 +484,22 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         if self._exclude_current_positions_from_observation:
             position = position[2:]
 
+        # aktualna pozycja agenta
+        x = self.data.qpos[0]
+        y = self.data.qpos[1]
+
+        # różnica względem celu
+        dx = self.target_x - x
+        dy = self.target_y - y
+
+        # odległość euklidesowa
+        distance = np.sqrt(dx**2 + dy**2)
+
         if self._include_cfrc_ext_in_observation:
             contact_force = self.contact_forces[1:].flatten()
-            return np.concatenate((position, velocity, contact_force))
+            return np.concatenate((position, velocity, [dx, dy, distance], contact_force))
         else:
-            return np.concatenate((position, velocity))
+            return np.concatenate((position, velocity, [dx, dy, distance]))
 
     def reset_model(self):
         noise_low = -self._reset_noise_scale
