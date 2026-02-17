@@ -304,6 +304,8 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self._target_reward = target_reward
         self._direction_vel_weight = direction_vel_weight
         self._gravity = gravity
+        self.current_step = 0
+        self.max_episode_steps = 150
 
         # Goal position as numpy array [x, y]
         self.goal = np.array(target, dtype=np.float64)
@@ -389,14 +391,19 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         return is_healthy
 
     def step(self, action):
+        self.current_step += 1
         xy_position_before = self.data.body(self._main_body).xpos[:2].copy()
+
+        
         self.do_simulation(action, self.frame_skip)
+        
+        
         xy_position_after = self.data.body(self._main_body).xpos[:2].copy()
 
         xy_velocity = (xy_position_after - xy_position_before) / self.dt
         x_velocity, y_velocity = xy_velocity
-
-        observation = self._get_obs()
+        
+        observation = self._get_obs()  #stad pochodzi direction i distance
         reward, reward_info = self._get_rew(xy_velocity, action)
         terminated = (not self.is_healthy) and self._terminate_when_unhealthy
         info = {
@@ -408,49 +415,57 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             **reward_info,
         }
 
-        truncated = False
-        done = False
+        truncated = self.current_step >= self.max_episode_steps
 
         if self.render_mode == "human":
             self.render()
         # truncation=False as the time limit is handled by the `TimeLimit` wrapper added during `make`
         return observation, reward, terminated, truncated, info
+    
+    def _get_current_dist(self):
+        current_pos = self.data.qpos[:2]
+        dist_to_goal = np.linalg.norm(self.goal - current_pos)
+        return dist_to_goal
+
 
     def _get_rew(self, xy_velocity: np.ndarray, action):
 
         healthy_reward = self.healthy_reward
 
-        # --- Aktualna pozycja ---
+        # actual position
         current_pos = self.data.qpos[:2]
         dist_to_goal = np.linalg.norm(self.goal - current_pos)
         dist_to_goal_norm = dist_to_goal
-
-        # --- Reward za progres ---
+        #print(f'prev_dist{self.prev_dist}')
+        # reward for progress
         progress_reward = 0.0
         if self.prev_dist is not None:
-            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight *2
+            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight * 40
 
+
+        #print(f' prev_dist {self.prev_dist} and {dist_to_goal} ')
         self.prev_dist = dist_to_goal
+        
 
-        # --- Bonus za dotarcie do celu ---
+        # bonus for target
         target_bonus = 0.0
         if dist_to_goal < self._target_tolerance:
 
-            # im bliżej środka, tym większy bonus (płynny)
+            # if closer - better
             linear_scale = 1.0 - (dist_to_goal / self._target_tolerance)
-            target_bonus = 10.0 * linear_scale
+            target_bonus = 20.0 * linear_scale
 
-            # dodatkowy bonus za zatrzymanie
+            # bonus for stopping
             current_speed = np.linalg.norm(self.data.qvel[:2])
             if current_speed < self._target_stop_vel:
-                target_bonus += 5.0 * linear_scale
+                target_bonus += 10.0 * linear_scale
 
-        # --- Koszty ---
+        # costs
         ctrl_cost = self.control_cost(action)
         contact_cost = self.contact_cost
         costs = ctrl_cost + contact_cost
 
-        # --- Final reward ---
+        # final reward
         reward = progress_reward + healthy_reward + target_bonus - costs
 
         reward_info = {
@@ -472,7 +487,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         if self._exclude_current_positions_from_observation:
             position = position[2:]
 
-        # aktualna pozycja
+        # actual position
         x = self.data.qpos[0]
         y = self.data.qpos[1]
 
@@ -482,13 +497,17 @@ class AntEnv(MujocoEnv, utils.EzPickle):
 
         # wektor kierunku
         direction = np.array([dx, dy])
-        distance = np.linalg.norm(direction) + 1e-8
 
-        # znormalizowany kierunek (tylko informacja "gdzie")
-        direction_normalized = direction / distance
-        target_radius = 1
-        # normalizacja dystansu względem maksymalnego promienia
-        distance_normalized = distance / target_radius
+        current_pos = self.data.qpos[:2]
+        distance = np.linalg.norm(self.goal - current_pos)
+
+
+        direction_normalized = direction 
+        
+        distance_normalized = distance
+        #print(f'distance {distance_normalized}')
+        #print(f'direction {direction_normalized}')
+        
 
         if self._include_cfrc_ext_in_observation:
             contact_force = self.contact_forces[1:].flatten()
@@ -508,6 +527,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             ))
 
     def reset_model(self):
+        self.current_step = 0
         noise_low = -self._reset_noise_scale
         noise_high = self._reset_noise_scale
 
@@ -531,7 +551,8 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self._target_x = target_radius * np.cos(angle)
         self._target_y = target_radius * np.sin(angle)
 
-        print(self.data.site_xpos)
+        self.goal = np.array([self._target_x, self._target_y], dtype=np.float32)
+
 
         site_id = self.model.site('goal').id
         data = mujoco.MjData(self.model)
@@ -539,8 +560,8 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self.model.site_pos[site_id][0] = self._target_x
         self.model.site_pos[site_id][1] = self._target_y
 
-        mujoco.mj_forward(self.model, data)
-                
+        #mujoco.mj_forward(self.model, data)
+        
 
         return observation
 

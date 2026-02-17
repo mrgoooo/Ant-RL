@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from AntGymEnvOpen import AntEnv
 import glfw
+import time
 
 def _key_callback(self, window, key, scancode, action, mods):
     # Sprawdzamy czy klawisz został naciśnięty (action == GLFW_PRESS)
@@ -31,32 +32,31 @@ def train():
 
     venv = SubprocVecEnv([make_env for _ in range(n_envs)])
 
-   # venv = DummyVecEnv([lambda: venv])
+    #venv = DummyVecEnv([lambda: venv])
 
-    #env = VecNormalize.load("vec_normalize.pkl", venv)
+    env = VecNormalize.load("vec_normalize.pkl", venv)
 
 # 2. Nakładasz normalizację
     
-    env = VecNormalize(
+    """env = VecNormalize(
         venv, 
         norm_obs=True,       # Normalizuje obserwacje (pozycje, prędkości mrówki)
         norm_reward=True,    # Normalizuje nagrody (kluczowe dla Twojego Value Loss)
         clip_obs=10.0,       # Zapobiega ekstremalnym wartościom w obserwacjach
         clip_reward=10.0,    # Zapobiega ekstremalnym skokom nagrody
         gamma=0.99           # Musi być taki sam jak w parametrach PPO
-    )
-    # 2. Definicja modelu (SAC jest świetny dla Anta)
-    # Wybieramy architekturę sieci MlpPolicy (standard dla wektorów stanów)
+    )"""
+    
+
     #model = SAC.load("sac_ant_model", env = env)
     
 
-    
-    model = PPO(
+    """   model = PPO(
     "MlpPolicy",
     env,
     learning_rate=1e-4,       # Zmniejszamy (z 3e-4), aby obniżyć clip_fraction i uspokoić naukę
     n_steps=2048,             # To jest OK
-    batch_size=512,           # Zwiększamy (z 64) - przy mrówce mały batch powoduje chaos
+    batch_size=1024,           # Zwiększamy (z 64) - przy mrówce mały batch powoduje chaos
     n_epochs=10,              
     gamma=0.99,               
     gae_lambda=0.95,          
@@ -65,13 +65,16 @@ def train():
     policy_kwargs = dict(
     net_arch=dict(
         pi=[256, 256],      # Aktor (ruch) może zostać taki sam
-        vf=[512, 512, 512]  # Krytyk potrzebuje więcej mocy na "zrozumienie" dystansu
+        vf=[512, 512, 256]  # Krytyk potrzebuje więcej mocy na "zrozumienie" dystansu
     )
 ),
     verbose=1,
-    device="cpu"              
-)   
-    #model = PPO.load("ppo_ant_model",env=env)
+    device="cpu",
+    tensorboard_log="./ppo_ant_tensorboard/"        
+)  
+    """
+
+    model = PPO.load("ppo_ant_model_goal_version_working_second_6m",env=env)
     
     total_timesteps = 1_000_000
     
@@ -102,22 +105,27 @@ def run_trained_model():
     check_pos = 60
     obs = env.reset()
 
-    print(type(env.envs[0]))
-    print(env.envs[0]._get_reset_info())
+    #print(type(env.envs[0]))
+    #print(env.envs[0]._get_reset_info())
     reset_info = env.envs[0]._get_reset_info()
 
     try:
         while True:
             obs = env.reset()
             #print(env._target_x, env._target_y)
-            for _ in range(50):
+            for _ in range(300):
                 
                 action, _states = model.predict(obs, deterministic=True)
                 obs, reward, done, info = env.step(action)
+                
                 info = info[0]
+                if done == True:
+                    print(done)
 
                 if check_pos > 0:
-                    print(f'progress {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]}')
+                    #print(f'progress {info["x_position"]}  {info["x_position"]}  {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]}')
+                    print(f'progress {info["reward_progress"]} x {info["x_position"]} y {info["y_position"]} ')
+                    pass
                 
                 env.render()    
                 if done:
@@ -137,4 +145,4 @@ if __name__ == "__main__":
     train()
     
     
-    run_trained_model() 
+    #run_trained_model() 
