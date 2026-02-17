@@ -231,7 +231,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         xml_file: str = "ant.xml",
         frame_skip: int = 5,
         default_camera_config: dict[str, float | int] = DEFAULT_CAMERA_CONFIG,
-        forward_reward_weight: float = 1,
+        forward_reward_weight: float = 40,
         ctrl_cost_weight: float = 0.5,
         contact_cost_weight: float = 5e-4,
         healthy_reward: float = 1.0,
@@ -250,6 +250,9 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         target_reward: float = 20.0,
         gravity: tuple[float, float, float] | None = (0.0, 0.0, -9.81),
         direction_vel_weight: float = 1.0,
+        max_episode_steps = 150,
+        max_target_radius = 1,
+        training = False,
         **kwargs,
     ):
         utils.EzPickle.__init__(
@@ -295,6 +298,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
             exclude_current_positions_from_observation
         )
         self._include_cfrc_ext_in_observation = include_cfrc_ext_in_observation
+        self.training= training
 
         # target stopping incentive parameters
         self._target_x = target[0]
@@ -305,11 +309,16 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self._direction_vel_weight = direction_vel_weight
         self._gravity = gravity
         self.current_step = 0
-        self.max_episode_steps = 150
+        self.max_episode_steps = max_episode_steps
+        self.max_target_radius = max_target_radius
 
         # Goal position as numpy array [x, y]
         self.goal = np.array(target, dtype=np.float64)
         self.prev_dist = None
+
+        #to control
+        self.direction = np.array([0, 0], dtype=np.float64)
+        self.distance = 0.0
 
         MujocoEnv.__init__(
             self,
@@ -440,7 +449,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         # reward for progress
         progress_reward = 0.0
         if self.prev_dist is not None:
-            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight * 40
+            progress_reward = (self.prev_dist - dist_to_goal) * self._forward_reward_weight
 
 
         #print(f' prev_dist {self.prev_dist} and {dist_to_goal} ')
@@ -491,20 +500,25 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         x = self.data.qpos[0]
         y = self.data.qpos[1]
 
-        # różnica względem celu
         dx = self._target_x - x
         dy = self._target_y - y
 
-        # wektor kierunku
         direction = np.array([dx, dy])
 
         current_pos = self.data.qpos[:2]
         distance = np.linalg.norm(self.goal - current_pos)
 
 
-        direction_normalized = direction 
+        if self.training:
+            direction_normalized = direction 
         
-        distance_normalized = distance
+            distance_normalized = distance
+        
+        else:
+            direction_normalized = self.direction 
+        
+            distance_normalized = self.distance
+
         #print(f'distance {distance_normalized}')
         #print(f'direction {direction_normalized}')
         
@@ -525,6 +539,10 @@ class AntEnv(MujocoEnv, utils.EzPickle):
                 direction_normalized,
                 [distance_normalized]
             ))
+        
+    def _set_direction_distance(self, direction, distance):
+        self.direction = direction
+        self.distance = distance
 
     def reset_model(self):
         self.current_step = 0
@@ -547,9 +565,9 @@ class AntEnv(MujocoEnv, utils.EzPickle):
 
         
         angle = self.np_random.uniform(0, 2 * np.pi)
-        target_radius = 1
-        self._target_x = target_radius * np.cos(angle)
-        self._target_y = target_radius * np.sin(angle)
+        
+        self._target_x = self.max_target_radius * np.cos(angle)
+        self._target_y = self.max_target_radius * np.sin(angle)
 
         self.goal = np.array([self._target_x, self._target_y], dtype=np.float32)
 
@@ -562,8 +580,19 @@ class AntEnv(MujocoEnv, utils.EzPickle):
 
         #mujoco.mj_forward(self.model, data)
         
-
         return observation
+    
+    def _set_final_goal(self, goal):
+        self.goal = np.array(goal, dtype=np.float32)
+        self._target_x = self.goal[0]
+        self._target_y = self.goal[1]
+
+        site_id = self.model.site('goal').id
+        data = mujoco.MjData(self.model)
+
+        self.model.site_pos[site_id][0] = self._target_x
+        self.model.site_pos[site_id][1] = self._target_y
+        
 
 
     def _get_reset_info(self):
