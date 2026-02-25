@@ -88,6 +88,8 @@ class AntEnv(MujocoEnv, utils.EzPickle):
     | excluded | x-coordinate of the torso (centre)                      | -Inf   | Inf    | root                                   | free  | position (m)             |
     | excluded | y-coordinate of the torso (centre)                      | -Inf   | Inf    | root                                   | free  | position (m)             |
 
+    + direction and distance (new functionality)
+    
     The body parts are:
 
     | body part                 | id (for `v2`, `v3`, `v4)` | id (for `v5`) |
