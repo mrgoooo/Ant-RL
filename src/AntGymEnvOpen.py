@@ -412,7 +412,7 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         xy_velocity = (xy_position_after - xy_position_before) / self.dt
         x_velocity, y_velocity = xy_velocity
         
-        observation = self._get_obs()  #stad pochodzi direction i distance
+        observation = self._get_obs()  
         reward, reward_info = self._get_rew(xy_velocity, action)
         terminated = (not self.is_healthy) and self._terminate_when_unhealthy
         info = {
@@ -553,18 +553,17 @@ class AntEnv(MujocoEnv, utils.EzPickle):
 
         self.model.site_size[site_id][1] = distance
     
-    # 1. Oblicz kąt w płaszczyźnie XY
+   
         angle_rad = np.arctan2(direction[1], direction[0])
 
         corrected_angle = angle_rad - np.pi/2
 
         euler = [np.pi/2, corrected_angle, 0]
     
-        # Konwersja do kwaternionu (MuJoCo używa formatu [w, x, y, z])
+        
         quat = np.zeros(4)
         mujoco.mju_euler2Quat(quat, euler, 'xyz')
         
-        # 4. Przypisanie do modelu
         self.model.site_quat[site_id] = quat
 
     def reset_model(self):
