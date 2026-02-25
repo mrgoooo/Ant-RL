@@ -153,7 +153,7 @@ You can easily modify the robot's target destination. In the source code, locate
 
 ```python
 navigation = NavigationAlgorithm([3, 2])
-
+```
 
 ## 👤 Authors
 
