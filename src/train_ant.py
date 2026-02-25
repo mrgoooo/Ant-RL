@@ -7,18 +7,20 @@ from pathlib import Path
 from AntGymEnvOpen import AntEnv
 import glfw
 import time
+import numpy as np
+from NavigationAlgorithm import NavigationAlgorithm
+import threading
 
 def _key_callback(self, window, key, scancode, action, mods):
-    # Sprawdzamy czy klawisz został naciśnięty (action == GLFW_PRESS)
+    
     if action == glfw.PRESS:
-        if key == glfw.KEY_R: # Klawisz 'R' jak Reset
+        if key == glfw.KEY_R: 
             print("Ręczny reset symulacji...")
             self.reset()
-        elif key == glfw.KEY_SPACE: # Możesz też użyć spacji
+        elif key == glfw.KEY_SPACE: 
             self.reset()
 
 
-# 1. Konfiguracja środowiska
 env_id = "Ant-v5"
 n_envs = 8
 
@@ -36,7 +38,7 @@ def train():
 
     env = VecNormalize.load("vec_normalize.pkl", venv)
 
-# 2. Nakładasz normalizację
+
     
     """env = VecNormalize(
         venv, 
@@ -74,9 +76,9 @@ def train():
 )  
     """
 
-    model = PPO.load("ppo_ant_model_goal_version_working_second_6m",env=env)
+    model = PPO.load("ppo_ant_model",env=env)
     
-    total_timesteps = 1_000_000
+    total_timesteps = 2_000_000
     
     print(f"Rozpoczynam trening na {total_timesteps} krokach...")
     model.learn(total_timesteps=total_timesteps, progress_bar=True)
@@ -87,46 +89,75 @@ def train():
     print("Model zapisany!")
     env.close()
 
+
+shared_goal = np.array([3.0, 2.0], dtype=np.float32)
+
+def goal_listener():
+    global shared_goal
+    while True:
+        user_in = input("")
+        if user_in.strip():
+            try:
+                coords = [float(x) for x in user_in.split()]
+                if len(coords) == 2:
+                    shared_goal = np.array(coords, dtype=np.float32)
+                    print(f"\r[SYSTEM] Nowy cel: {shared_goal}")
+                else:
+                    print("\r[BŁĄD] Podaj dwie liczby!")
+            except ValueError:
+                print("\r[BŁĄD] Niepoprawny format!")
+
+
 def run_trained_model():
+
+    thread = threading.Thread(target=goal_listener, daemon=True)
+    thread.start()
     
     #env = gym.make(env_id, render_mode="human")
     from AntGymEnvOpen import AntEnv
-    env = AntEnv(xml_file=str(MODEL_PATH), render_mode="human")
+    env = AntEnv(xml_file=str(MODEL_PATH), render_mode="human",  max_episode_steps=100000)
 
     venv = DummyVecEnv([lambda: env])
 
-    env = VecNormalize.load("vec_normalize.pkl", venv)
+    env = VecNormalize.load("vec_normalize_best_version.pkl", venv)
 
     env.training = False  
     env.norm_reward = False
 
-    # Ładujemy wytrenowany model
-    model = PPO.load("ppo_ant_model",env=env)
-    check_pos = 60
+    model = PPO.load("ppo_ant_model_best_version",env=env)
     obs = env.reset()
-
-    #print(type(env.envs[0]))
-    #print(env.envs[0]._get_reset_info())
+    
     reset_info = env.envs[0]._get_reset_info()
 
-    try:
+    navigation = NavigationAlgorithm([3,2])
+
+    try: 
         while True:
             obs = env.reset()
             #print(env._target_x, env._target_y)
-            for _ in range(300):
-                
+            for _ in range(10000):
+                navigation.set_goal(shared_goal)
                 action, _states = model.predict(obs, deterministic=True)
                 obs, reward, done, info = env.step(action)
                 
                 info = info[0]
                 if done == True:
                     print(done)
-
-                if check_pos > 0:
-                    #print(f'progress {info["x_position"]}  {info["x_position"]}  {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]}')
-                    print(f'progress {info["reward_progress"]} x {info["x_position"]} y {info["y_position"]} ')
-                    pass
                 
+                print()
+                #print(f'progress {info["x_position"]}  {info["x_position"]}  {info["reward_progress"]}, health {info["reward_survive"]}, target {info["reward_target"]}, costs {info["costs"]}')
+                #print(f'progress {info["reward_progress"]} x {info["x_position"]} y {info["y_position"]} ')
+                current_pos = info["x_position"], info["y_position"]
+                direction, distance = navigation.get_control(current_pos)
+                #env.envs[0]._set_goal(goal)
+                #goal = np.array(goal, dtype=np.float32)
+                env.envs[0]._set_direction_distance(direction, distance)
+                env.envs[0]._set_final_goal(shared_goal)
+                current_step = 10
+                w =1
+
+                (action[0]**2 + current_step)* w
+
                 env.render()    
                 if done:
                     print("reset")
@@ -136,13 +167,10 @@ def run_trained_model():
     finally:
         env.close()
             
-
-    
     env.close()
 
 if __name__ == "__main__":
     
-    train()
+    #train()
     
-    
-    #run_trained_model() 
+    run_trained_model() 

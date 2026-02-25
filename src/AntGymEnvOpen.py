@@ -544,6 +544,29 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self.direction = direction
         self.distance = distance
 
+        site_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "direction_arrow")
+    
+        x = self.data.qpos[0]
+        y = self.data.qpos[1]
+
+        self.model.site_pos[site_id] = [x, y, 0.1]
+
+        self.model.site_size[site_id][1] = distance
+    
+    # 1. Oblicz kąt w płaszczyźnie XY
+        angle_rad = np.arctan2(direction[1], direction[0])
+
+        corrected_angle = angle_rad - np.pi/2
+
+        euler = [np.pi/2, corrected_angle, 0]
+    
+        # Konwersja do kwaternionu (MuJoCo używa formatu [w, x, y, z])
+        quat = np.zeros(4)
+        mujoco.mju_euler2Quat(quat, euler, 'xyz')
+        
+        # 4. Przypisanie do modelu
+        self.model.site_quat[site_id] = quat
+
     def reset_model(self):
         self.current_step = 0
         noise_low = -self._reset_noise_scale
@@ -594,12 +617,13 @@ class AntEnv(MujocoEnv, utils.EzPickle):
         self.model.site_pos[site_id][1] = self._target_y
         
 
-
     def _get_reset_info(self):
         return {
             "x_position": self.data.qpos[0],
             "y_position": self.data.qpos[1],
             "distance_from_origin": np.linalg.norm(self.data.qpos[0:2], ord=2),
         }
+    
+
     
     
