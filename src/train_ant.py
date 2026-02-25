@@ -129,7 +129,7 @@ def run_trained_model():
     
     reset_info = env.envs[0]._get_reset_info()
 
-    navigation = NavigationAlgorithm([3,2])
+    navigation = NavigationAlgorithm([3,2])   #change start goal position
 
     try: 
         while True:
