@@ -141,6 +141,20 @@ Components:
 
 ---
 
+
+---
+### How to Run
+1. Navigate to the `src` folder.
+2. Open your terminal in that directory.
+3. Run the main script file.
+
+### Configuration
+You can easily modify the robot's target destination. In the source code, locate the following line:
+
+```python
+navigation = NavigationAlgorithm([3, 2])
+
+
 ## 👤 Authors
 
 **Maciej Matias Christos Giotas**
