@@ -2,24 +2,26 @@ import gymnasium
 from gymnasium import spaces
 import numpy as np
 import mujoco
+import mujoco.viewer
+from gymnasium.utils import EzPickle
 
+class AntGymEnv(gymnasium.Env, EzPickle):
+   
+    def __init__(self, model_path: str,
+                max_steps: int = 200,
+                render_mode: str = "human"):
+        
+        EzPickle.__init__(
+            self,
+            max_steps,
+            render_mode,
+        )
 
-class AntGymEnv(gymnasium.Env):
-    """MuJoCo Ant environment modified to train an agent to move to a goal (x,y).
+        self.model = mujoco.MjModel.from_xml_path(model_path)
+        self.data = mujoco.MjData(self.model)
+        self.render_mode = render_mode
+        self.viewer = None  
 
-    Observation: [dx, dy, torso_x,y,z, torso_quat(4), torso_cvel(6), qpos(8), qvel(8)] -> 31
-    Action: 8 continuous controls in [-1,1]
-
-    Reward components:
-    - goal_reward: progress toward goal in XY (positive when distance decreases)
-    - ctrl_cost: penalty for large actions
-    - contact_cost: penalty for large contact forces
-    - survive_reward: optional small living reward
-    - fall_penalty: penalty applied on fall/termination
-    """
-
-    def __init__(self, model_path: str, max_steps: int = 1000):
-        super().__init__()
         self.model = mujoco.MjModel.from_xml_path(model_path)
         self.data = mujoco.MjData(self.model)
 
@@ -35,24 +37,43 @@ class AntGymEnv(gymnasium.Env):
             "ankle_4",
         ]
 
-        # Observation: dx, dy + torso pos(3) + torso quat(4) + torso vel(6) + qpos(8) + qvel(8)
-        obs_low = np.full((105,), -np.inf, dtype=np.float32)
-        obs_high = np.full((105,), np.inf, dtype=np.float32)
+        self.joint_ranges_deg = {
+            # Biodra (Hips) - wszystkie mają zakres od -30 do 30 stopni
+            "hip_1": (-30, 30),
+            "hip_2": (-30, 30),
+            "hip_3": (-30, 30),
+            "hip_4": (-30, 30),
+            
+            # Kostki (Ankles) - uwaga na różnice w znakach!
+            "ankle_1": (30, 70),   # Front Left
+            "ankle_2": (-70, -30), # Front Right
+            "ankle_3": (-70, -30), # Back Left
+            "ankle_4": (30, 70)    # Back Right
+        }
 
-        self.observation_space = spaces.Box(low=obs_low, high=obs_high, shape=(105,), dtype=np.float32)
+        # Automatyczne przeliczenie na radiany (do użytku wewnątrz MuJoCo)
+        self.joint_ranges_rad = {
+            name: (np.radians(low), np.radians(high)) 
+            for name, (low, high) in self.joint_ranges_deg.items()
+        }
+
+        obs_num = 108
+        obs_low = np.full((obs_num,), -np.inf, dtype=np.float32)
+        obs_high = np.full((obs_num,), np.inf, dtype=np.float32)
+
+        self.observation_space = spaces.Box(low=obs_low, high=obs_high, shape=(obs_num,), dtype=np.float32)
         self.action_space = spaces.Box(low=-1.0, high=1.0, shape=(8,), dtype=np.float32)
 
         # Episode control
         self.max_steps = max_steps
         self.current_step = 0
-
+        
         # Reward & termination config (tune as needed)
         self.goal_reward_coeff = 10.0
-        self.ctrl_cost_coeff = 0.0001
-        self.contact_cost_coeff = 0.0001
-        self.survive_reward = 0.05
-        self.fall_penalty = -10.0
-        self.goal_radius = 0.5
+        self.ctrl_cost_coeff = 0.5
+        self.contact_cost_coeff = 0.001
+        self.survive_reward = 1
+        self.fall_penalty = -100.0
         self.frame_skip = 5
 
         # Behavior flags
@@ -63,14 +84,45 @@ class AntGymEnv(gymnasium.Env):
         self.current_action = np.zeros(8, dtype=np.float32)
         self.previous_distance = None
         self.goal_position = np.array([0.0, 0.0, 0.0], dtype=np.float32)
-        
 
+        self.previous_position = None
+
+    def contact_forces(self):
+        raw_contact_forces = self.data.cfrc_ext
+        contact_force_range: tuple[float, float] = (-1.0, 1.0)
+        min_value, max_value = contact_force_range
+        contact_forces = np.clip(raw_contact_forces, min_value, max_value)
+        contact_forces = contact_forces[1:].flatten()
+
+        return contact_forces
+    
+        
+    def foot_contacts(self):
+        contacts = np.zeros(4)
+
+        contact_geoms = self.data.contact.geom2
+        for geom in contact_geoms:
+            if geom == 4:
+                contacts[0] = 1
+            if geom == 7:
+                contacts[1] = 1
+            if geom == 10:
+                contacts[2] = 1
+            if geom == 13:
+                contacts[3] = 1
+        return contacts
+    
+   
     def _get_obs(self):
         # Torso
         torso_xpos = self.data.body("torso").xpos  # (3,)
+        torso_zpos = np.array([self.data.body("torso").xpos[2]])
         torso_quat = self.data.body("torso").xquat  # (4,)
         torso_cvel = self.data.body("torso").cvel  # (6,)
+        
+        foot_contacts= self.foot_contacts()
 
+        contacts = self.contact_forces()
         # Joints
         qpos = np.concatenate([self.data.joint(name).qpos for name in self.joint_names])
         qvel = np.concatenate([self.data.joint(name).qvel for name in self.joint_names])
@@ -80,7 +132,7 @@ class AntGymEnv(gymnasium.Env):
         dy = float(self.goal_position[1] - torso_xpos[1])
 
         obs = np.concatenate(
-            ([dx, dy], torso_xpos, torso_quat, torso_cvel, qpos, qvel)
+            (contacts, foot_contacts, torso_quat, torso_cvel, qpos, qvel)
         ).astype(np.float32)
 
         return obs
@@ -91,7 +143,29 @@ class AntGymEnv(gymnasium.Env):
         # Reset simulation state
         mujoco.mj_resetData(self.model, self.data)
 
-        self.data.qpos[2] = 0.5
+        torso_idx = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, "torso")
+
+        self.data.joint('root').qpos[2]= 1.0  
+
+        # Randomize initial positions of joints
+
+
+        print(self.data.joint('hip_2').qpos)
+
+        for joint_name, (low, high) in self.joint_ranges_rad.items():
+            self.data.joint(joint_name).qpos[0] = self.np_random.uniform(low, high)
+
+        tilt_deg = self.np_random.uniform(-15, 15)
+        alpha = np.radians(tilt_deg)
+
+        w = np.cos(alpha / 2)
+        x = np.sin(alpha / 2)
+        y = 0.0
+        z = 0.0
+
+        self.data.joint('root').qpos[3:7] = [w, x, y, z]
+            
+        
         # Randomize goal in XY plane (tunable range)
         gx = float(self.np_random.uniform(-5.0, 5.0))
         gy = float(self.np_random.uniform(-5.0, 5.0))
@@ -107,9 +181,10 @@ class AntGymEnv(gymnasium.Env):
             pass
 
         mujoco.mj_forward(self.model, self.data)
-
         # initialize previous distance
         torso_xpos = self.data.body("torso").xpos
+        self.previous_position = torso_xpos[:2]
+
         self.previous_distance = float(np.linalg.norm(self.goal_position[:2] - torso_xpos[:2]))
 
         self.current_step = 0
@@ -122,7 +197,7 @@ class AntGymEnv(gymnasium.Env):
         action = np.clip(action, self.action_space.low, self.action_space.high)
         self.data.ctrl[:] = action
 
-        # Step the simulator
+        # Step the simulator self.frame_skip
 
         for _ in range(self.frame_skip):
             mujoco.mj_step(self.model, self.data)
@@ -134,43 +209,37 @@ class AntGymEnv(gymnasium.Env):
         torso_cvel = self.data.body("torso").cvel
         torso_linvel = np.array(torso_cvel[:3], dtype=np.float32)
 
-        # Compute distance to goal in XY
-        goal_xy = self.goal_position[:2]
-        pos_xy = np.array(torso_xpos[:2], dtype=np.float32)
-        distance = float(np.linalg.norm(goal_xy - pos_xy))
+        current_position = torso_xpos[:2]
+        
+        p1 = np.array(current_position)
+        p2 = np.array([self.previous_position])
 
-        # Progress-based goal reward
-        progress = float(self.previous_distance - distance)
-        goal_reward = self.goal_reward_coeff * progress
-        self.previous_distance = distance
+        distance = np.linalg.norm(p1 - p2)
+
+        dx = current_position[0] - self.previous_position[0]
+        
+        self.previous_position = np.copy(current_position)
 
         # Control cost
         ctrl_cost = float(self.ctrl_cost_coeff * np.sum(np.square(action)))
 
         # Contact cost (penalize large contact forces)
-        contact_forces = np.asarray(self.data.cfrc_ext).ravel()
-        contact_cost = float(self.contact_cost_coeff * np.sum(np.square(np.clip(contact_forces, -1.0, 1.0))))
+        contact_forces = np.asarray(self.contact_forces()).ravel()
+        contact_cost = np.sum(
+            np.square(contact_forces)
+        )
 
         # Aggregate reward
-        reward = goal_reward + self.survive_reward - ctrl_cost - contact_cost
-
-        if self.normalize_rewards and self.reward_scale != 1.0:
-            reward = float(reward * float(self.reward_scale))
-
+        reward = 80*dx + self.survive_reward - self.ctrl_cost_coeff*ctrl_cost - self.contact_cost_coeff*ctrl_cost
+        
         # Check terminal conditions
-        fallen = bool(torso_xpos[2] < 0.2)
-        reached = bool(distance <= self.goal_radius)
+        fallen = bool(torso_xpos[2] < 0.3)
 
         terminated = False
         truncated = False
 
         if fallen:
             reward = float(self.fall_penalty)
-            terminated = True
-
-        if reached:
-            # Give a small bonus for reaching the goal and terminate
-            reward = float(reward + 50.0)
             terminated = True
 
         self.current_step += 1
@@ -180,12 +249,10 @@ class AntGymEnv(gymnasium.Env):
             truncated = True
 
         info = {
-            "goal_reward": float(goal_reward),
-            "ctrl_cost": float(ctrl_cost),
-            "contact_cost": float(contact_cost),
-            "distance": float(distance),
-            "fallen": fallen,
-            "reached": reached,
+            "dx": float(40*dx),
+            "ctrl_cost": self.ctrl_cost_coeff * float(ctrl_cost),
+            "contact_cost": self.contact_cost_coeff * float(contact_cost),
+            "fallen": fallen
         }
 
         return obs, float(reward), terminated, truncated, info
@@ -195,5 +262,15 @@ class AntGymEnv(gymnasium.Env):
         return [seed]
 
     def render(self):
-        # Rely on external viewer / mujoco rendering if needed; not implemented here.
-        return None
+        if self.render_mode is None:
+            # headless mode 
+            return
+
+        elif self.render_mode == "human":
+            if self.viewer is None:
+                 self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
+            self.viewer.sync()
+
+        elif self.render_mode == "rgb_array":
+            # zwracamy dummy array, np. do nagrywania lub testów
+            return np.zeros((480, 640, 3), dtype=np.uint8)
